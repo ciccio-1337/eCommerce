@@ -1,0 +1,22 @@
+@{
+    Layout = "Site";
+    ViewData["Title"] = "Resend confirmation email";
+}
+
+<h2>Resend confirmation email</h2>
+
+<p>
+    Enter the email address you registered with. If that address still needs to
+    confirm, we will send a new link.
+</p>
+
+<form method="post" action="@Url.Action("ResendConfirmation", "AccountRegister")">
+    @Html.AntiForgeryToken()
+    <p>
+        <label for="email">Email</label><br />
+        <input type="email" id="email" name="email" required maxlength="256" />
+    </p>
+    <p>
+        <button type="submit">Send confirmation email</button>
+    </p>
+</form>

@@ -1,22 +1,19 @@
 @{
     Layout = "Site";
-    var confirmed = (bool?)ViewData["Confirmed"] == true;
-    ViewData["Title"] = confirmed ? "Email confirmed" : "Confirmation failed";
+    ViewData["Title"] = "Confirm your email";
 }
 
-@if (confirmed)
-{
-    <h2>Email confirmed</h2>
+<h2>Confirm your email</h2>
+
+<p>
+    Confirm your email address to activate your account and choose your password.
+</p>
+
+<form method="post" action="@Url.Action("ConfirmEmailPost", "AccountRegister")">
+    @Html.AntiForgeryToken()
+    <input type="hidden" name="userId" value="@ViewData["UserId"]" />
+    <input type="hidden" name="code" value="@ViewData["Code"]" />
     <p>
-        Your email address is confirmed and your account is now active.
-        @Html.ActionLink("Log on", "LogOn", "AccountLogOn") to continue.
+        <button type="submit">Confirm my email address</button>
     </p>
-}
-else
-{
-    <h2>Confirmation failed</h2>
-    <p>
-        This confirmation link is invalid or has expired. If you already confirmed
-        your address, try to @Html.ActionLink("log on", "LogOn", "AccountLogOn").
-    </p>
-}
+</form>

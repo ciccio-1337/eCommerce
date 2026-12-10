@@ -1,7 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
+using System.Net;
+using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.HttpsPolicy;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Hosting;
 using Npgsql;
 
@@ -17,6 +21,13 @@ namespace eCommerce.Storefront.UI.Web.MVC.Infrastructure
         // with storefront requests. The __Secure- prefix requires Secure, which the
         // cookie policy already enforces outside development.
         public const string AdminCookieName = "__Secure-ecommerce-admin";
+
+        /// <summary>
+        /// The <c>__Secure-</c> prefix is only accepted by browsers on cookies that
+        /// are marked Secure, so plain-HTTP local development needs a plain name.
+        /// </summary>
+        public const string AdminDevelopmentCookieName = "ecommerce-admin-dev";
+
         public const string AdminCookiePath = "/api";
 
         /// <summary>
@@ -115,6 +126,95 @@ namespace eCommerce.Storefront.UI.Web.MVC.Infrastructure
         }
 
         /// <summary>
+        /// Parses the configured trusted proxies and networks. An entry that cannot
+        /// be parsed must fail startup: clearing the framework defaults and then
+        /// adding nothing would make <see cref="Microsoft.AspNetCore.HttpOverrides.ForwardedHeadersMiddleware"/>
+        /// trust <c>X-Forwarded-For</c> from every client, which turns the per-IP
+        /// rate limits into a client-controlled value.
+        /// </summary>
+        public static (IReadOnlyList<IPAddress> Proxies, IReadOnlyList<IPNetwork> Networks)
+            ParseForwardedHeaders(IEnumerable<string> knownProxies, IEnumerable<string> knownNetworks)
+        {
+            var proxies = new List<IPAddress>();
+
+            foreach (var configuredValue in knownProxies ?? [])
+            {
+                var entry = configuredValue?.Trim();
+
+                if (string.IsNullOrEmpty(entry))
+                {
+                    continue;
+                }
+
+                if (!IPAddress.TryParse(entry, out var address))
+                {
+                    throw new InvalidOperationException(
+                        $"ReverseProxy:KnownProxies entry '{entry}' is not a valid IP address. "
+                        + "Use ReverseProxy:KnownNetworks for CIDR ranges.");
+                }
+
+                proxies.Add(address);
+            }
+
+            var networks = new List<IPNetwork>();
+
+            foreach (var configuredValue in knownNetworks ?? [])
+            {
+                var entry = configuredValue?.Trim();
+
+                if (string.IsNullOrEmpty(entry))
+                {
+                    continue;
+                }
+
+                if (!IPNetwork.TryParse(entry, out var network))
+                {
+                    throw new InvalidOperationException(
+                        $"ReverseProxy:KnownNetworks entry '{entry}' is not a valid IP network "
+                        + "(expected a value such as 10.0.0.0/8).");
+                }
+
+                networks.Add(network);
+            }
+
+            return (proxies, networks);
+        }
+
+        /// <summary>
+        /// The backoffice cookie is scoped to the API surface, is HttpOnly, and is
+        /// marked Secure and SameSite=Strict outside local development. Kept here
+        /// so the configured values can be asserted by a test instead of comparing
+        /// the constant cookie name with itself.
+        /// </summary>
+        public static void ConfigureAdminCookie(
+            CookieAuthenticationOptions options,
+            IHostEnvironment environment,
+            TimeSpan expireTimeSpan)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            ArgumentNullException.ThrowIfNull(environment);
+
+            var secureCookiesOnly = RequireSecureCookies(environment);
+
+            options.Cookie.Name = secureCookiesOnly ? AdminCookieName : AdminDevelopmentCookieName;
+            options.Cookie.HttpOnly = true;
+            options.ExpireTimeSpan = expireTimeSpan;
+            options.LoginPath = "/admin/account/login";
+            options.AccessDeniedPath = "/admin/account/login";
+            options.SlidingExpiration = false;
+            options.Events = new CookieAuthenticationEvents
+            {
+                OnValidatePrincipal = SecurityStampValidator.ValidatePrincipalAsync
+            };
+            options.Cookie.IsEssential = true;
+            options.Cookie.SameSite = SameSiteMode.Strict;
+            options.Cookie.SecurePolicy = secureCookiesOnly
+                ? CookieSecurePolicy.Always
+                : CookieSecurePolicy.SameAsRequest;
+            options.Cookie.Path = AdminCookiePath;
+        }
+
+        /// <summary>
         /// Outside development the PostgreSQL connection must verify the server
         /// certificate. <c>Require</c> encrypts but does not authenticate the server;
         /// <c>Prefer</c>/<c>Allow</c>/<c>Disable</c> can be downgraded to plaintext.
@@ -177,6 +277,7 @@ namespace eCommerce.Storefront.UI.Web.MVC.Infrastructure
         public static bool IsSensitiveTokenPath(PathString path)
         {
             return path.StartsWithSegments("/AccountRegister/ConfirmEmail", StringComparison.OrdinalIgnoreCase)
+                || path.StartsWithSegments("/AccountRegister/ConfirmEmailChange", StringComparison.OrdinalIgnoreCase)
                 || path.StartsWithSegments("/AccountRegister/SetPassword", StringComparison.OrdinalIgnoreCase)
                 || path.StartsWithSegments("/admin/account/changepassword", StringComparison.OrdinalIgnoreCase)
                 || path.StartsWithSegments("/admin/account/emailconfirmation", StringComparison.OrdinalIgnoreCase);

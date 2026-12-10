@@ -1,3 +1,4 @@
+using System;
 using System.Reflection;
 using System.Security.Claims;
 using System.Threading.Tasks;
@@ -168,6 +169,9 @@ namespace eCommerce.Storefront.Tests.Controllers
                 .Setup(x => x.ValidatePasswordAsync("old@test.com", "current-password"))
                 .ReturnsAsync(true);
             _authenticationServiceMock
+                .Setup(x => x.MarkEmailChangePendingAsync("user-1"))
+                .Returns(Task.CompletedTask);
+            _authenticationServiceMock
                 .Setup(x => x.GenerateEmailConfirmationTokenAsync("user-1"))
                 .ReturnsAsync("confirmation-token");
             _emailServiceMock
@@ -191,12 +195,15 @@ namespace eCommerce.Storefront.Tests.Controllers
             Assert.AreEqual("~/Views/AccountRegister/EmailChangePending.cshtml", viewResult.ViewName);
             Assert.AreEqual("new@test.com", viewResult.ViewData["Email"]);
             _cookieAuthenticationMock.Verify(x => x.SignOutAsync(), Times.Once);
+            // The marker lets the resend flow send the email-change link instead of
+            // the registration link, which would discard the customer's password.
+            _authenticationServiceMock.Verify(x => x.MarkEmailChangePendingAsync("user-1"), Times.Once);
             _emailServiceMock.Verify(
                 x => x.SendMailAsync(
                     It.IsAny<string>(),
                     "new@test.com",
                     It.IsAny<string>(),
-                    It.Is<string>(body => body.Contains("https://store.example.com/AccountRegister/ConfirmEmail")),
+                    It.Is<string>(body => body.Contains("https://store.example.com/AccountRegister/ConfirmEmailChange?")),
                     false),
                 Times.Once);
             // The previous address is warned as well, so a hijacked session cannot
@@ -207,6 +214,62 @@ namespace eCommerce.Storefront.Tests.Controllers
                     "old@test.com",
                     "Your email address was changed",
                     It.Is<string>(body => body.Contains("old@test.com") && body.Contains("new@test.com")),
+                    false),
+                Times.Once);
+        }
+
+        [TestMethod]
+        public async Task Detail_WhenThePendingMarkerCannotBeStored_StillSendsTheConfirmation()
+        {
+            var customerView = new CustomerView
+            {
+                Email = "new@test.com",
+                FirstName = "John",
+                SecondName = "Doe"
+            };
+
+            _cookieAuthenticationMock.Setup(x => x.GetAuthenticationToken()).Returns("old@test.com");
+            _customerServiceMock
+                .Setup(x => x.ModifyCustomerAsync(It.IsAny<ModifyCustomerRequest>()))
+                .ReturnsAsync(new ModifyCustomerResponse
+                {
+                    Customer = customerView,
+                    EmailChanged = true
+                });
+            _authenticationServiceMock
+                .Setup(x => x.ValidatePasswordAsync("old@test.com", "current-password"))
+                .ReturnsAsync(true);
+            _authenticationServiceMock
+                .Setup(x => x.MarkEmailChangePendingAsync("user-1"))
+                .ThrowsAsync(new InvalidOperationException("marker store unavailable"));
+            _authenticationServiceMock
+                .Setup(x => x.GenerateEmailConfirmationTokenAsync("user-1"))
+                .ReturnsAsync("confirmation-token");
+            _emailServiceMock
+                .Setup(x => x.SendMailAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), false))
+                .Returns(Task.CompletedTask);
+
+            _controller.ControllerContext = new ControllerContext
+            {
+                HttpContext = new DefaultHttpContext
+                {
+                    User = new ClaimsPrincipal(new ClaimsIdentity(
+                        [new Claim(ClaimTypes.NameIdentifier, "user-1")], "test"))
+                }
+            };
+
+            var result = await _controller.Detail(customerView, "current-password");
+
+            var viewResult = result as ViewResult;
+
+            Assert.IsNotNull(viewResult);
+            Assert.AreEqual("~/Views/AccountRegister/EmailChangePending.cshtml", viewResult.ViewName);
+            _emailServiceMock.Verify(
+                x => x.SendMailAsync(
+                    It.IsAny<string>(),
+                    "new@test.com",
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
                     false),
                 Times.Once);
         }

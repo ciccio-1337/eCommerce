@@ -1,0 +1,11 @@
+@{
+    Layout = "Site";
+    ViewData["Title"] = "Confirmation failed";
+}
+
+<h2>Confirmation failed</h2>
+
+<p>
+    This confirmation link is invalid or has expired. Request a new one from the
+    @Html.ActionLink("resend confirmation page", "ResendConfirmation", "AccountRegister").
+</p>

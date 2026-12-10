@@ -1,0 +1,19 @@
+@{
+    Layout = "Site";
+    ViewData["Title"] = "Confirm your new email";
+}
+
+<h2>Confirm your new email</h2>
+
+<p>
+    Confirm your new email address to reactivate your account. Your password stays the same.
+</p>
+
+<form method="post" action="@Url.Action("ConfirmEmailChangePost", "AccountRegister")">
+    @Html.AntiForgeryToken()
+    <input type="hidden" name="userId" value="@ViewData["UserId"]" />
+    <input type="hidden" name="code" value="@ViewData["Code"]" />
+    <p>
+        <button type="submit">Confirm my new email address</button>
+    </p>
+</form>

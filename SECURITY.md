@@ -51,10 +51,14 @@ maintained.
   change-password responses do not reveal whether an account exists; duplicate
   registrations return the same "check your email" page, and unknown accounts
   perform the same password-hashing work.
-- **Double opt-in registration.** The password chosen at registration is
-  discarded when the email owner confirms the address; they set the password
-  from the confirmation page. This prevents an attacker from pre-registering a
-  victim's address with a password they know.
+- **Double opt-in registration.** Opening the confirmation link only renders a
+  prompt; the posted confirmation discards the registration password and the
+  mailbox owner sets a new one from that page. A link fetched by a mail scanner
+  or prefetcher cannot confirm the account, and an account whose password setup
+  was abandoned can be recovered from the resend confirmation page.
+- **Email changes never touch the password.** Confirming a new address uses a
+  separate flow from registration: it reactivates the account without changing
+  the password the customer already uses.
 - **Step-up for destructive admin actions.** Creating an administrator,
   deleting an account, and granting/revoking a role require the acting
   administrator's current password in addition to the session cookie.

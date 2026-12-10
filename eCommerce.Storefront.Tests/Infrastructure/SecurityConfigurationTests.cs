@@ -1,5 +1,9 @@
 using System;
+using System.Linq;
+using System.Net;
 using eCommerce.Storefront.UI.Web.MVC.Infrastructure;
+using Microsoft.AspNetCore.Authentication.Cookies;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Hosting;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Moq;
@@ -165,15 +169,88 @@ namespace eCommerce.Storefront.Tests.Infrastructure
         public void IsSensitiveTokenPath_MatchesTokenEndpoints()
         {
             Assert.IsTrue(SecurityConfiguration.IsSensitiveTokenPath("/AccountRegister/ConfirmEmail"));
+            Assert.IsTrue(SecurityConfiguration.IsSensitiveTokenPath("/AccountRegister/ConfirmEmailChange"));
             Assert.IsTrue(SecurityConfiguration.IsSensitiveTokenPath("/AccountRegister/SetPassword"));
             Assert.IsFalse(SecurityConfiguration.IsSensitiveTokenPath("/AccountLogOn/LogOn"));
         }
 
         [TestMethod]
-        public void AdminCookie_IsSecurePrefixedAndScopedToApi()
+        public void ConfigureAdminCookie_IsSecurePrefixedAndScopedToApi()
         {
-            StringAssert.StartsWith(SecurityConfiguration.AdminCookieName, "__Secure-");
-            Assert.AreEqual("/api", SecurityConfiguration.AdminCookiePath);
+            var production = new CookieAuthenticationOptions();
+
+            SecurityConfiguration.ConfigureAdminCookie(
+                production,
+                EnvironmentNamed(Environments.Production),
+                TimeSpan.FromMinutes(30));
+
+            StringAssert.StartsWith(production.Cookie.Name, "__Secure-");
+            Assert.AreEqual("/api", production.Cookie.Path);
+            Assert.IsTrue(production.Cookie.HttpOnly);
+            Assert.AreEqual(SameSiteMode.Strict, production.Cookie.SameSite);
+            Assert.AreEqual(CookieSecurePolicy.Always, production.Cookie.SecurePolicy);
+        }
+
+        [TestMethod]
+        public void ConfigureAdminCookie_UsesAPlainNameInDevelopment()
+        {
+            var development = new CookieAuthenticationOptions();
+
+            SecurityConfiguration.ConfigureAdminCookie(
+                development,
+                EnvironmentNamed(Environments.Development),
+                TimeSpan.FromMinutes(30));
+
+            Assert.AreEqual(SecurityConfiguration.AdminDevelopmentCookieName, development.Cookie.Name);
+            Assert.IsFalse(development.Cookie.Name.StartsWith("__Secure-", StringComparison.Ordinal));
+            Assert.AreEqual(CookieSecurePolicy.SameAsRequest, development.Cookie.SecurePolicy);
+        }
+
+        [TestMethod]
+        public void ParseForwardedHeaders_AcceptsAddressesAndNetworks()
+        {
+            var (proxies, networks) = SecurityConfiguration.ParseForwardedHeaders(
+                ["10.0.0.5", " 192.168.1.1 "],
+                ["10.0.0.0/8", "2001:db8::/32"]);
+
+            CollectionAssert.AreEqual(
+                new[] { IPAddress.Parse("10.0.0.5"), IPAddress.Parse("192.168.1.1") },
+                proxies.ToArray());
+            Assert.AreEqual(2, networks.Count);
+        }
+
+        [TestMethod]
+        public void ParseForwardedHeaders_ThrowsOnCidrInKnownProxies()
+        {
+            // Putting a range in KnownProxies is a common mistake; silently dropping
+            // it would clear the framework defaults and trust every client header.
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                SecurityConfiguration.ParseForwardedHeaders(["10.0.0.0/8"], []));
+        }
+
+        [TestMethod]
+        public void ParseForwardedHeaders_ThrowsOnHostnameInKnownProxies()
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                SecurityConfiguration.ParseForwardedHeaders(["proxy.internal"], []));
+        }
+
+        [TestMethod]
+        public void ParseForwardedHeaders_ThrowsOnUnparsableNetwork()
+        {
+            Assert.ThrowsExactly<InvalidOperationException>(() =>
+                SecurityConfiguration.ParseForwardedHeaders([], ["not-a-network"]));
+        }
+
+        [TestMethod]
+        public void ParseForwardedHeaders_IgnoresBlankEntries()
+        {
+            var (proxies, networks) = SecurityConfiguration.ParseForwardedHeaders(
+                ["", "   "],
+                [null, ""]);
+
+            Assert.AreEqual(0, proxies.Count);
+            Assert.AreEqual(0, networks.Count);
         }
 
         private static IHostEnvironment EnvironmentNamed(string environmentName)

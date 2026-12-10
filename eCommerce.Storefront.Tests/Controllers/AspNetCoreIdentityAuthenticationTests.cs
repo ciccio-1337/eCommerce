@@ -145,6 +145,191 @@ namespace eCommerce.Storefront.Tests.Controllers
             userManager.Verify(x => x.DeleteAsync(It.IsAny<IdentityUser>()), Times.Once);
         }
 
+        [TestMethod]
+        public async Task RemovePasswordAsync_WhenTheAccountHasNoPassword_DoesNotUpdateIdentity()
+        {
+            var identityUser = new IdentityUser { Id = "user-1" };
+            var userManager = CreateUserManager();
+            var signInManager = CreateSignInManager(userManager);
+
+            userManager.Setup(x => x.FindByIdAsync("user-1")).ReturnsAsync(identityUser);
+            userManager.Setup(x => x.HasPasswordAsync(identityUser)).ReturnsAsync(false);
+
+            var sut = new AspNetCoreIdentityAuthentication(
+                signInManager.Object,
+                Mock.Of<ILogger<AspNetCoreIdentityAuthentication>>());
+
+            Assert.IsTrue(await sut.RemovePasswordAsync("user-1"));
+            userManager.Verify(x => x.RemovePasswordAsync(It.IsAny<IdentityUser>()), Times.Never);
+        }
+
+        [TestMethod]
+        public async Task RemovePasswordAsync_WhenTheAccountHasAPassword_RemovesIt()
+        {
+            var identityUser = new IdentityUser { Id = "user-1" };
+            var userManager = CreateUserManager();
+            var signInManager = CreateSignInManager(userManager);
+
+            userManager.Setup(x => x.FindByIdAsync("user-1")).ReturnsAsync(identityUser);
+            userManager.Setup(x => x.HasPasswordAsync(identityUser)).ReturnsAsync(true);
+            userManager
+                .Setup(x => x.RemovePasswordAsync(identityUser))
+                .ReturnsAsync(IdentityResult.Success);
+
+            var sut = new AspNetCoreIdentityAuthentication(
+                signInManager.Object,
+                Mock.Of<ILogger<AspNetCoreIdentityAuthentication>>());
+
+            Assert.IsTrue(await sut.RemovePasswordAsync("user-1"));
+            userManager.Verify(x => x.RemovePasswordAsync(identityUser), Times.Once);
+        }
+
+        [TestMethod]
+        public async Task HasPasswordAsync_WhenTheUserDoesNotExist_ReturnsFalse()
+        {
+            var userManager = CreateUserManager();
+            var signInManager = CreateSignInManager(userManager);
+
+            userManager.Setup(x => x.FindByIdAsync("missing")).ReturnsAsync((IdentityUser)null);
+
+            var sut = new AspNetCoreIdentityAuthentication(
+                signInManager.Object,
+                Mock.Of<ILogger<AspNetCoreIdentityAuthentication>>());
+
+            Assert.IsFalse(await sut.HasPasswordAsync("missing"));
+        }
+
+        [TestMethod]
+        public async Task ConfirmEmailChangeAsync_WhenTheTokenIsInvalid_ReturnsFalse()
+        {
+            var identityUser = new IdentityUser { Id = "user-1" };
+            var userManager = CreateUserManager();
+            var signInManager = CreateSignInManager(userManager);
+
+            userManager.Setup(x => x.FindByIdAsync("user-1")).ReturnsAsync(identityUser);
+            userManager
+                .Setup(x => x.ConfirmEmailAsync(identityUser, "bad-code"))
+                .ReturnsAsync(IdentityResult.Failed(new IdentityError { Code = "InvalidToken" }));
+
+            var sut = new AspNetCoreIdentityAuthentication(
+                signInManager.Object,
+                Mock.Of<ILogger<AspNetCoreIdentityAuthentication>>());
+
+            Assert.IsFalse(await sut.ConfirmEmailChangeAsync("user-1", "bad-code"));
+            userManager.Verify(x => x.GetClaimsAsync(It.IsAny<IdentityUser>()), Times.Never);
+        }
+
+        [TestMethod]
+        public async Task ConfirmEmailChangeAsync_ClearsThePendingMarker()
+        {
+            var identityUser = new IdentityUser { Id = "user-1" };
+            var userManager = CreateUserManager();
+            var signInManager = CreateSignInManager(userManager);
+            var marker = new System.Security.Claims.Claim(
+                AspNetCoreIdentityAuthentication.AccountFlowClaimType,
+                AspNetCoreIdentityAuthentication.EmailChangePendingClaimValue);
+
+            userManager.Setup(x => x.FindByIdAsync("user-1")).ReturnsAsync(identityUser);
+            userManager
+                .Setup(x => x.ConfirmEmailAsync(identityUser, "change-code"))
+                .ReturnsAsync(IdentityResult.Success);
+            userManager
+                .Setup(x => x.GetClaimsAsync(identityUser))
+                .ReturnsAsync(new List<System.Security.Claims.Claim> { marker });
+            userManager
+                .Setup(x => x.RemoveClaimAsync(identityUser, marker))
+                .ReturnsAsync(IdentityResult.Success);
+
+            var sut = new AspNetCoreIdentityAuthentication(
+                signInManager.Object,
+                Mock.Of<ILogger<AspNetCoreIdentityAuthentication>>());
+
+            Assert.IsTrue(await sut.ConfirmEmailChangeAsync("user-1", "change-code"));
+            userManager.Verify(x => x.RemoveClaimAsync(identityUser, marker), Times.Once);
+        }
+
+        [TestMethod]
+        public async Task MarkEmailChangePendingAsync_AddsTheMarkerWhenAbsent()
+        {
+            var identityUser = new IdentityUser { Id = "user-1" };
+            var userManager = CreateUserManager();
+            var signInManager = CreateSignInManager(userManager);
+
+            userManager.Setup(x => x.FindByIdAsync("user-1")).ReturnsAsync(identityUser);
+            userManager
+                .Setup(x => x.GetClaimsAsync(identityUser))
+                .ReturnsAsync(new List<System.Security.Claims.Claim>());
+            userManager
+                .Setup(x => x.AddClaimAsync(identityUser, It.IsAny<System.Security.Claims.Claim>()))
+                .ReturnsAsync(IdentityResult.Success);
+
+            var sut = new AspNetCoreIdentityAuthentication(
+                signInManager.Object,
+                Mock.Of<ILogger<AspNetCoreIdentityAuthentication>>());
+
+            await sut.MarkEmailChangePendingAsync("user-1");
+
+            userManager.Verify(
+                x => x.AddClaimAsync(
+                    identityUser,
+                    It.Is<System.Security.Claims.Claim>(claim =>
+                        claim.Type == AspNetCoreIdentityAuthentication.AccountFlowClaimType
+                        && claim.Value == AspNetCoreIdentityAuthentication.EmailChangePendingClaimValue)),
+                Times.Once);
+        }
+
+        [TestMethod]
+        public async Task MarkEmailChangePendingAsync_WhenTheMarkerExists_DoesNotDuplicateIt()
+        {
+            var identityUser = new IdentityUser { Id = "user-1" };
+            var userManager = CreateUserManager();
+            var signInManager = CreateSignInManager(userManager);
+
+            userManager.Setup(x => x.FindByIdAsync("user-1")).ReturnsAsync(identityUser);
+            userManager
+                .Setup(x => x.GetClaimsAsync(identityUser))
+                .ReturnsAsync(new List<System.Security.Claims.Claim>
+                {
+                    new(
+                        AspNetCoreIdentityAuthentication.AccountFlowClaimType,
+                        AspNetCoreIdentityAuthentication.EmailChangePendingClaimValue)
+                });
+
+            var sut = new AspNetCoreIdentityAuthentication(
+                signInManager.Object,
+                Mock.Of<ILogger<AspNetCoreIdentityAuthentication>>());
+
+            await sut.MarkEmailChangePendingAsync("user-1");
+
+            userManager.Verify(
+                x => x.AddClaimAsync(It.IsAny<IdentityUser>(), It.IsAny<System.Security.Claims.Claim>()),
+                Times.Never);
+        }
+
+        [TestMethod]
+        public async Task IsEmailChangePendingAsync_ReturnsTrueForTheMarker()
+        {
+            var identityUser = new IdentityUser { Id = "user-1" };
+            var userManager = CreateUserManager();
+            var signInManager = CreateSignInManager(userManager);
+
+            userManager.Setup(x => x.FindByIdAsync("user-1")).ReturnsAsync(identityUser);
+            userManager
+                .Setup(x => x.GetClaimsAsync(identityUser))
+                .ReturnsAsync(new List<System.Security.Claims.Claim>
+                {
+                    new(
+                        AspNetCoreIdentityAuthentication.AccountFlowClaimType,
+                        AspNetCoreIdentityAuthentication.EmailChangePendingClaimValue)
+                });
+
+            var sut = new AspNetCoreIdentityAuthentication(
+                signInManager.Object,
+                Mock.Of<ILogger<AspNetCoreIdentityAuthentication>>());
+
+            Assert.IsTrue(await sut.IsEmailChangePendingAsync("user-1"));
+        }
+
         private static Mock<UserManager<IdentityUser>> CreateUserManager(
             Mock<IUserStore<IdentityUser>> store = null) =>
             new(

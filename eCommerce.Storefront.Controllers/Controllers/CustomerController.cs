@@ -126,6 +126,18 @@ namespace eCommerce.Storefront.Controllers.Controllers
 
                 if (response.EmailChanged)
                 {
+                    // Remember why the address is unconfirmed. The resend flow uses
+                    // this marker to send the email-change link; the registration
+                    // link would discard the password the customer already uses.
+                    try
+                    {
+                        await _authenticationService.MarkEmailChangePendingAsync(userId);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed to mark the email change as pending for user {UserId}.", userId);
+                    }
+
                     // Warn the *old* address as well. If the change was made by an
                     // attacker, the legitimate owner must be able to notice and revert
                     // it; the new address only receives the confirmation link.
@@ -349,7 +361,7 @@ namespace eCommerce.Storefront.Controllers.Controllers
                 throw new InvalidOperationException("Could not generate an email confirmation token.");
             }
 
-            var relativeUrl = $"/AccountRegister/ConfirmEmail?userId={Uri.EscapeDataString(userId)}&code={Uri.EscapeDataString(code)}";
+            var relativeUrl = $"/AccountRegister/ConfirmEmailChange?userId={Uri.EscapeDataString(userId)}&code={Uri.EscapeDataString(code)}";
             var confirmationUrl = BuildPublicUrl(relativeUrl);
 
             var from = _configuration["MailSettings:Smtp:Network:UserName"]

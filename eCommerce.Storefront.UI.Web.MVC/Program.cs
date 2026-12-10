@@ -1,7 +1,6 @@
 using System;
 using System.IO;
 using System.Linq;
-using System.Net;
 using System.Threading.RateLimiting;
 using eCommerce.Storefront.UI.Web.MVC;
 using eCommerce.Storefront.UI.Web.MVC.Infrastructure;
@@ -105,29 +104,28 @@ SecurityConfiguration.ValidateForwardedHeadersConfiguration(
     proxies.Length,
     networks.Length);
 
+// Fail closed on malformed entries. Clearing the framework defaults and then
+// ignoring an unparsable value would leave both trust lists empty, which makes
+// ForwardedHeadersMiddleware trust X-Forwarded-For from every client.
+var (trustedProxies, trustedNetworks) = SecurityConfiguration.ParseForwardedHeaders(proxies, networks);
+
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
 
-    if (proxies.Length > 0 || networks.Length > 0)
+    if (trustedProxies.Count > 0 || trustedNetworks.Count > 0)
     {
         options.KnownProxies.Clear();
         options.KnownIPNetworks.Clear();
 
-        foreach (var proxy in proxies)
+        foreach (var proxy in trustedProxies)
         {
-            if (IPAddress.TryParse(proxy, out var address))
-            {
-                options.KnownProxies.Add(address);
-            }
+            options.KnownProxies.Add(proxy);
         }
 
-        foreach (var network in networks)
+        foreach (var network in trustedNetworks)
         {
-            if (System.Net.IPNetwork.TryParse(network, out var ipNetwork))
-            {
-                options.KnownIPNetworks.Add(ipNetwork);
-            }
+            options.KnownIPNetworks.Add(network);
         }
     }
 });

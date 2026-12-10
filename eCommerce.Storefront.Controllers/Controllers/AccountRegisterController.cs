@@ -1,5 +1,4 @@
 using System;
-using System.Security.Cryptography;
 using System.Threading.Tasks;
 using eCommerce.Storefront.Controllers.ActionArguments;
 using eCommerce.Storefront.Controllers.ViewModels.Account;
@@ -151,7 +150,7 @@ namespace eCommerce.Storefront.Controllers.Controllers
 
             try
             {
-                await SendConfirmationEmailAsync(user.Id, email);
+                await SendConfirmationEmailAsync(user.Id, email, forEmailChange: false);
             }
             catch (Exception ex)
             {
@@ -167,67 +166,81 @@ namespace eCommerce.Storefront.Controllers.Controllers
             return View("RegistrationPending");
         }
 
+        /// <summary>
+        /// Renders the confirmation prompt. Mail scanners and link prefetchers fetch
+        /// every URL in a message, so this GET must not change the account: the
+        /// button posts the same token to <see cref="ConfirmEmailPost"/>.
+        /// </summary>
         [HttpGet]
         [EnableRateLimiting("auth")]
-        public async Task<IActionResult> ConfirmEmail(string userId, string code)
+        public IActionResult ConfirmEmail(string userId, string code)
         {
-            var confirmed = await _authenticationService.ConfirmEmailAsync(userId, code);
-
-            if (!confirmed)
+            if (!IsAcceptableConfirmationRequest(userId, code))
             {
-                ViewData["Title"] = "Confirmation failed";
-                ViewData["Confirmed"] = false;
-
-                return View();
+                return ConfirmationFailed();
             }
 
-            // Double opt-in: the password chosen at registration is discarded. An
-            // attacker could otherwise register a victim's address with a password
-            // they know and wait for the victim to click the confirmation link.
-            // Only the mailbox owner can reach this point, so they set the password.
+            ViewData["Title"] = "Confirm your email";
+            ViewData["UserId"] = userId;
+            ViewData["Code"] = code;
+
+            return View();
+        }
+
+        /// <summary>
+        /// Completes the double opt-in: confirms the address, discards the password
+        /// chosen at registration, and issues the token for the set-password form.
+        /// The writes share one transaction so a partial failure never leaves a
+        /// confirmed account holding the attacker-chosen registration password.
+        /// </summary>
+        [HttpPost]
+        [EnableRateLimiting("auth")]
+        [RequestSizeLimit(16 * 1024)]
+        public async Task<IActionResult> ConfirmEmailPost(string userId, string code)
+        {
+            if (!IsAcceptableConfirmationRequest(userId, code))
+            {
+                return ConfirmationFailed();
+            }
+
             var user = await _shopDataContext.Users.AsNoTracking()
                 .FirstOrDefaultAsync(u => u.Id == userId);
 
             if (user == null)
             {
-                ViewData["Title"] = "Confirmation failed";
-                ViewData["Confirmed"] = false;
-
-                return View();
+                return ConfirmationFailed();
             }
 
-            var rotationCode = await _authenticationService.GeneratePasswordResetTokenAsync(userId);
+            await using var transaction = await _shopDataContext.Database.BeginTransactionAsync();
 
-            if (string.IsNullOrWhiteSpace(rotationCode))
+            if (!await _authenticationService.ConfirmEmailAsync(userId, code))
             {
-                ViewData["Title"] = "Confirmation failed";
-                ViewData["Confirmed"] = false;
+                await SafeRollbackAsync();
 
-                return View();
+                return ConfirmationFailed();
             }
 
-            // Guarantee the Identity password policy (upper, lower, digit, symbol)
-            // so the rotation cannot fail validation and leave the attacker-chosen
-            // registration password in place.
-            var randomPassword = "A1a!" + Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-
-            if (!await _authenticationService.ResetPasswordAsync(userId, rotationCode, randomPassword))
+            // Double opt-in: the password chosen at registration is discarded. Only
+            // the mailbox owner can reach this point, so they choose the real one.
+            // Removing the hash (rather than replacing it with a random value) leaves
+            // an explicit "no password" state the resend flow can recover from.
+            if (!await _authenticationService.RemovePasswordAsync(userId))
             {
-                ViewData["Title"] = "Confirmation failed";
-                ViewData["Confirmed"] = false;
+                await SafeRollbackAsync();
 
-                return View();
+                return ConfirmationFailed();
             }
 
             var setPasswordCode = await _authenticationService.GeneratePasswordResetTokenAsync(userId);
 
             if (string.IsNullOrWhiteSpace(setPasswordCode))
             {
-                ViewData["Title"] = "Confirmation failed";
-                ViewData["Confirmed"] = false;
+                await SafeRollbackAsync();
 
-                return View();
+                return ConfirmationFailed();
             }
+
+            await transaction.CommitAsync();
 
             ViewData["Title"] = "Set your password";
             ViewData["Email"] = user.Email;
@@ -235,6 +248,48 @@ namespace eCommerce.Storefront.Controllers.Controllers
             ViewData["ResetToken"] = setPasswordCode;
 
             return View("SetPassword");
+        }
+
+        /// <summary>
+        /// Renders the prompt for an email-change confirmation. Kept separate from
+        /// <see cref="ConfirmEmail"/> because confirming a new address must not
+        /// touch the password the customer already uses.
+        /// </summary>
+        [HttpGet]
+        [EnableRateLimiting("auth")]
+        public IActionResult ConfirmEmailChange(string userId, string code)
+        {
+            if (!IsAcceptableConfirmationRequest(userId, code))
+            {
+                return ConfirmationFailed();
+            }
+
+            ViewData["Title"] = "Confirm your new email";
+            ViewData["UserId"] = userId;
+            ViewData["Code"] = code;
+
+            return View();
+        }
+
+        [HttpPost]
+        [EnableRateLimiting("auth")]
+        [RequestSizeLimit(16 * 1024)]
+        public async Task<IActionResult> ConfirmEmailChangePost(string userId, string code)
+        {
+            if (!IsAcceptableConfirmationRequest(userId, code))
+            {
+                return ConfirmationFailed();
+            }
+
+            if (!await _authenticationService.ConfirmEmailChangeAsync(userId, code))
+            {
+                return ConfirmationFailed();
+            }
+
+            ViewData["Title"] = "Email confirmed";
+            ViewData["Message"] = "Your email address is confirmed and your account is active again.";
+
+            return View("EmailConfirmed");
         }
 
         [HttpPost]
@@ -266,9 +321,17 @@ namespace eCommerce.Storefront.Controllers.Controllers
             }
 
             ViewData["Title"] = "Password set";
-            ViewData["Confirmed"] = true;
+            ViewData["Message"] = "Your password has been set and your email address is confirmed.";
 
-            return View("ConfirmEmail");
+            return View("EmailConfirmed");
+        }
+
+        [HttpGet]
+        public IActionResult ResendConfirmation()
+        {
+            ViewData["Title"] = "Resend confirmation email";
+
+            return View();
         }
 
         [HttpPost]
@@ -296,7 +359,22 @@ namespace eCommerce.Storefront.Controllers.Controllers
             var user = await _shopDataContext.Users.AsNoTracking()
                 .FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail);
 
-            if (user == null || user.EmailConfirmed)
+            if (user == null)
+            {
+                return View("RegistrationPending");
+            }
+
+            // A pending email change must always receive the change link; sending the
+            // registration link would discard the password the customer already uses.
+            var emailChangePending = await _authenticationService.IsEmailChangePendingAsync(user.Id);
+
+            // Confirmed accounts normally have nothing to resend. The exception is an
+            // account whose set-password step was abandoned: it has no password, so a
+            // fresh confirmation link is the only way back in without an administrator.
+            var registrationConfirmationPending = !user.EmailConfirmed
+                || !await _authenticationService.HasPasswordAsync(user.Id);
+
+            if (!emailChangePending && !registrationConfirmationPending)
             {
                 return View("RegistrationPending");
             }
@@ -310,7 +388,7 @@ namespace eCommerce.Storefront.Controllers.Controllers
 
             try
             {
-                await SendConfirmationEmailAsync(user.Id, user.Email ?? email);
+                await SendConfirmationEmailAsync(user.Id, user.Email ?? email, emailChangePending);
             }
             catch (Exception ex)
             {
@@ -356,7 +434,7 @@ namespace eCommerce.Storefront.Controllers.Controllers
             }
         }
 
-        private async Task SendConfirmationEmailAsync(string userId, string email)
+        private async Task SendConfirmationEmailAsync(string userId, string email, bool forEmailChange)
         {
             var code = await _authenticationService.GenerateEmailConfirmationTokenAsync(userId);
 
@@ -365,23 +443,42 @@ namespace eCommerce.Storefront.Controllers.Controllers
                 throw new InvalidOperationException("Could not generate an email confirmation token.");
             }
 
-            var relativeUrl = Url.Action(nameof(ConfirmEmail), "AccountRegister", new
-            {
-                userId,
-                code
-            });
-
+            // Build the URL explicitly instead of using Url.Action: the link must be
+            // stable in unit tests and must never depend on the request host.
+            var action = forEmailChange ? nameof(ConfirmEmailChange) : nameof(ConfirmEmail);
+            var relativeUrl = $"/AccountRegister/{action}?userId={Uri.EscapeDataString(userId)}&code={Uri.EscapeDataString(code)}";
             var confirmationUrl = BuildPublicUrl(relativeUrl);
 
             var from = _configuration["MailSettings:Smtp:Network:UserName"]
                 ?? _configuration["MailSettingsSmtpNetworkUserName"]
                 ?? string.Empty;
 
-            await _emailService.SendMailAsync(
-                from,
-                email,
-                "Confirm your email address",
-                $"Welcome! Please confirm your account by opening this link: {confirmationUrl}");
+            var subject = forEmailChange ? "Confirm your new email address" : "Confirm your email address";
+            var body = forEmailChange
+                ? $"You asked to change the email address on your account. Confirm it by opening this link: {confirmationUrl}"
+                : $"Welcome! Please confirm your account by opening this link: {confirmationUrl}";
+
+            await _emailService.SendMailAsync(from, email, subject, body);
+        }
+
+        /// <summary>
+        /// Bounds the token query string before it reaches Identity. The user id is
+        /// the Identity key size; the token is a data-protection payload that is
+        /// never legitimately close to this large.
+        /// </summary>
+        private static bool IsAcceptableConfirmationRequest(string userId, string code)
+        {
+            return !string.IsNullOrWhiteSpace(userId)
+                && userId.Length <= 450
+                && !string.IsNullOrWhiteSpace(code)
+                && code.Length <= 2048;
+        }
+
+        private IActionResult ConfirmationFailed()
+        {
+            ViewData["Title"] = "Confirmation failed";
+
+            return View("ConfirmationFailed");
         }
 
         /// <summary>

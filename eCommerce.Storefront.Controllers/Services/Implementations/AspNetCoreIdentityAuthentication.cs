@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Security.Claims;
 using System.Threading.Tasks;
 using eCommerce.Storefront.Controllers.Models;
 using eCommerce.Storefront.Controllers.Services.Interfaces;
@@ -16,6 +17,14 @@ namespace eCommerce.Storefront.Controllers.Services.Implementations
     {
         private readonly SignInManager<IdentityUser> _signInManager = signInManager;
         private readonly ILogger<AspNetCoreIdentityAuthentication> _logger = logger;
+
+        /// <summary>
+        /// Identity user claim that records why an address is waiting for
+        /// confirmation. It lets the resend flow tell a pending email change apart
+        /// from a new registration, so the wrong link type is never emailed.
+        /// </summary>
+        public const string AccountFlowClaimType = "ecommerce:account-flow";
+        public const string EmailChangePendingClaimValue = "email-change-pending";
 
         // Verifying a real password costs the same whether or not the account
         // exists. Hashing a throwaway value at startup lets the unknown-user
@@ -232,6 +241,138 @@ namespace eCommerce.Storefront.Controllers.Services.Implementations
             var result = await _signInManager.UserManager.ConfirmEmailAsync(identityUser, code);
 
             return result.Succeeded;
+        }
+
+        public async Task<bool> ConfirmEmailChangeAsync(string userId, string code)
+        {
+            if (!await ConfirmEmailAsync(userId, code))
+            {
+                return false;
+            }
+
+            var identityUser = await _signInManager.UserManager.FindByIdAsync(userId);
+
+            if (identityUser is null)
+            {
+                return true;
+            }
+
+            var pendingClaim = (await _signInManager.UserManager.GetClaimsAsync(identityUser))
+                .FirstOrDefault(claim =>
+                    claim.Type == AccountFlowClaimType
+                    && claim.Value == EmailChangePendingClaimValue);
+
+            if (pendingClaim is null)
+            {
+                return true;
+            }
+
+            var result = await _signInManager.UserManager.RemoveClaimAsync(identityUser, pendingClaim);
+
+            if (!result.Succeeded)
+            {
+                // The address is confirmed; a leftover marker only makes the resend
+                // flow email the (still valid) change link again, so do not fail.
+                _logger.LogWarning(
+                    "Could not clear the pending email-change marker for user {UserId}.",
+                    userId);
+            }
+
+            return true;
+        }
+
+        public async Task<bool> HasPasswordAsync(string userId)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                return false;
+            }
+
+            var identityUser = await _signInManager.UserManager.FindByIdAsync(userId);
+
+            return identityUser is not null
+                && await _signInManager.UserManager.HasPasswordAsync(identityUser);
+        }
+
+        /// <summary>
+        /// Discards the password chosen at registration so the mailbox owner must
+        /// set a new one. Removing the hash (instead of replacing it with a random
+        /// value) leaves an explicit, detectable "no password" state that the
+        /// resend flow can recover from.
+        /// </summary>
+        public async Task<bool> RemovePasswordAsync(string userId)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                return false;
+            }
+
+            var identityUser = await _signInManager.UserManager.FindByIdAsync(userId);
+
+            if (identityUser is null)
+            {
+                return false;
+            }
+
+            if (!await _signInManager.UserManager.HasPasswordAsync(identityUser))
+            {
+                return true;
+            }
+
+            var result = await _signInManager.UserManager.RemovePasswordAsync(identityUser);
+
+            return result.Succeeded;
+        }
+
+        public async Task MarkEmailChangePendingAsync(string userId)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                throw new ArgumentException("A user id is required.", nameof(userId));
+            }
+
+            var identityUser = await _signInManager.UserManager.FindByIdAsync(userId)
+                ?? throw new InvalidOperationException($"User {userId} was not found.");
+
+            var claims = await _signInManager.UserManager.GetClaimsAsync(identityUser);
+
+            if (claims.Any(claim =>
+                claim.Type == AccountFlowClaimType
+                && claim.Value == EmailChangePendingClaimValue))
+            {
+                return;
+            }
+
+            var result = await _signInManager.UserManager.AddClaimAsync(
+                identityUser,
+                new Claim(AccountFlowClaimType, EmailChangePendingClaimValue));
+
+            if (!result.Succeeded)
+            {
+                throw new InvalidOperationException(
+                    "The pending email-change marker could not be stored.");
+            }
+        }
+
+        public async Task<bool> IsEmailChangePendingAsync(string userId)
+        {
+            if (string.IsNullOrWhiteSpace(userId))
+            {
+                return false;
+            }
+
+            var identityUser = await _signInManager.UserManager.FindByIdAsync(userId);
+
+            if (identityUser is null)
+            {
+                return false;
+            }
+
+            var claims = await _signInManager.UserManager.GetClaimsAsync(identityUser);
+
+            return claims.Any(claim =>
+                claim.Type == AccountFlowClaimType
+                && claim.Value == EmailChangePendingClaimValue);
         }
 
         public async Task<string> GenerateEmailConfirmationTokenAsync(string userId)

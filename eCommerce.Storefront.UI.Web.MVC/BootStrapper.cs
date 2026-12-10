@@ -135,29 +135,14 @@ namespace eCommerce.Storefront.UI.Web.MVC
             // be mirrored across all eCommerce.Backoffice.Server controllers referencing this scheme.
             .AddCookie(JwtBearerDefaults.AuthenticationScheme, options =>
             {
-                // Cookie settings
-                // The __Secure- prefix is only accepted by browsers when the cookie is
-                // actually marked Secure, which is not the case for plain-HTTP local
-                // development. Use a plain name there so admin login still works.
-                options.Cookie.Name = secureCookiesOnly
-                    ? Infrastructure.SecurityConfiguration.AdminCookieName
-                    : "ecommerce-admin-dev";
-                options.Cookie.HttpOnly = true;
-                options.ExpireTimeSpan = TimeSpan.FromMinutes(configuration.GetValue<double?>("CookieAuthenticationTimeout") ?? 30);
-                options.LoginPath = "/admin/account/login";
-                options.AccessDeniedPath = "/admin/account/login";
-                options.SlidingExpiration = false;
-                options.Events = new CookieAuthenticationEvents
-                {
-                    OnValidatePrincipal = SecurityStampValidator.ValidatePrincipalAsync
-                };
-                options.Cookie.IsEssential = true;
-                // The admin session is only needed by the backoffice API. Scoping the
+                // Name, path, SameSite, and Secure policy live in SecurityConfiguration
+                // so the configured cookie can be asserted by a test. Scoping the
                 // cookie to /api keeps it off storefront requests, and Strict prevents
                 // it from being attached to cross-site navigations.
-                options.Cookie.SameSite = SameSiteMode.Strict;
-                options.Cookie.SecurePolicy = secureCookiesOnly ? CookieSecurePolicy.Always : CookieSecurePolicy.SameAsRequest;
-                options.Cookie.Path = Infrastructure.SecurityConfiguration.AdminCookiePath;
+                Infrastructure.SecurityConfiguration.ConfigureAdminCookie(
+                    options,
+                    hostEnvironment,
+                    TimeSpan.FromMinutes(configuration.GetValue<double?>("CookieAuthenticationTimeout") ?? 30));
             });
             serviceCollection.AddAntiforgery(options =>
             {
