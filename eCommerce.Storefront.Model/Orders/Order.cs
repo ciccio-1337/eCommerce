@@ -167,7 +167,13 @@ namespace eCommerce.Storefront.Model.Orders
                 AddBrokenRule(new BusinessRule() { Property = nameof(Customer), Rule = "An order must be associated with a customer." });
             }
 
-            if (DeliveryAddress == null)
+            // The address is required while the order is being created: checkout
+            // validates the order before its first save, when the identity is still
+            // unassigned. Once stored, the order is financial history — deleting the
+            // customer removes the personal data around it (the address rows are
+            // deleted, which nulls this reference) — so the surviving row must stay
+            // loadable and savable instead of failing validation forever.
+            if (DeliveryAddress == null && Id == 0L)
             {
                 AddBrokenRule(new BusinessRule() { Property = nameof(DeliveryAddress), Rule = "An order must have a valid delivery address." });
             }

@@ -3,12 +3,15 @@ using System.Threading.Tasks;
 using eCommerce.Storefront.Model.Basket;
 using eCommerce.Storefront.Model.Customers;
 using eCommerce.Storefront.Model.Orders;
+using eCommerce.Storefront.Model.Products;
+using eCommerce.Storefront.Model.Shipping;
 using eCommerce.Storefront.Repository.EntityFrameworkCore;
 using eCommerce.Storefront.Repository.EntityFrameworkCore.Repositories.Interfaces;
 using eCommerce.Storefront.Services.Implementations;
 using eCommerce.Storefront.Services.Interfaces;
 using eCommerce.Storefront.Services.Messaging.OrderService;
 using MapsterMapper;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -119,5 +122,124 @@ namespace eCommerce.Storefront.Tests.Services
             Assert.IsNotNull(response);
             Assert.IsNull(response.Order);
         }
+
+        [TestMethod]
+        public async Task SetOrderPaymentAsync_WhenSmtpPasswordIsMissing_LogsAndSendsNoConfirmation()
+        {
+            var order = CreateOrderForPayment();
+
+            SetUpSuccessfulPayment(order);
+            _configurationMock.Setup(x => x["MailSettings:Smtp:Network:Password"]).Returns((string)null);
+            _configurationMock.Setup(x => x["MailSettingsSmtpNetworkPassword"]).Returns((string)null);
+
+            await _orderService.SetOrderPaymentAsync(CreatePaymentRequest(order));
+
+            _emailServiceMock.Verify(
+                x => x.SendMailAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<bool>()),
+                Times.Never);
+
+            // A paid order with no confirmation must leave a trace; before, the
+            // missing password returned silently.
+            _loggerMock.Verify(
+                x => x.Log(
+                    LogLevel.Warning,
+                    It.IsAny<EventId>(),
+                    It.Is<It.IsAnyType>((state, _) => state.ToString().Contains("not sent")),
+                    It.IsAny<Exception>(),
+                    It.IsAny<Func<It.IsAnyType, Exception, string>>()),
+                Times.Once);
+        }
+
+        [TestMethod]
+        public async Task SetOrderPaymentAsync_WhenSmtpPasswordIsConfigured_SendsTheConfirmation()
+        {
+            var order = CreateOrderForPayment();
+
+            SetUpSuccessfulPayment(order);
+            _configurationMock.Setup(x => x["MailSettings:Smtp:Network:Password"]).Returns("smtp-password");
+
+            await _orderService.SetOrderPaymentAsync(CreatePaymentRequest(order));
+
+            _emailServiceMock.Verify(
+                x => x.SendMailAsync(
+                    It.IsAny<string>(),
+                    "customer@test.com",
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<bool>()),
+                Times.Once);
+            _loggerMock.Verify(
+                x => x.Log(
+                    LogLevel.Warning,
+                    It.IsAny<EventId>(),
+                    It.Is<It.IsAnyType>((state, _) => state.ToString().Contains("not sent")),
+                    It.IsAny<Exception>(),
+                    It.IsAny<Func<It.IsAnyType, Exception, string>>()),
+                Times.Never);
+        }
+
+        private void SetUpSuccessfulPayment(Order order)
+        {
+            _orderRepositoryMock.Setup(x => x.FindByAsync(order.Id)).ReturnsAsync(order);
+            _orderRepositoryMock
+                .Setup(x => x.SetPaymentConditionallyAsync(order.Id, It.IsAny<Payment>()))
+                .ReturnsAsync(true);
+
+            var transaction = new Mock<IDbContextTransaction>();
+            transaction
+                .Setup(x => x.CommitAsync(It.IsAny<System.Threading.CancellationToken>()))
+                .Returns(Task.CompletedTask);
+
+            _unitOfWorkMock
+                .Setup(x => x.BeginTransactionAsync())
+                .ReturnsAsync(transaction.Object);
+            _unitOfWorkMock
+                .Setup(x => x.CommitAsync())
+                .Returns(Task.CompletedTask);
+        }
+
+        private static Order CreateOrderForPayment()
+        {
+            var order = new Order
+            {
+                Id = 7,
+                ShippingCharge = 0m,
+                ShippingService = new ShippingService(),
+                Customer = new Customer
+                {
+                    Id = 1,
+                    Email = "customer@test.com",
+                    FirstName = "Jane",
+                    SecondName = "Doe",
+                    UserId = "user-1"
+                }
+            };
+
+            order.AddItem(
+                new Product
+                {
+                    Title = new ProductTitle
+                    {
+                        Name = "Product",
+                        Price = 10m
+                    }
+                },
+                2);
+
+            return order;
+        }
+
+        private static SetOrderPaymentRequest CreatePaymentRequest(Order order) => new()
+        {
+            OrderId = order.Id,
+            PaymentToken = "token-1",
+            PaymentMerchant = "merchant-1",
+            Amount = order.Total()
+        };
     }
 }

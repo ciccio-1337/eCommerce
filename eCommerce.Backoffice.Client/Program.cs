@@ -13,6 +13,7 @@ var builder = WebAssemblyHostBuilder.CreateDefault(args);
 
 builder.RootComponents.Add<App>("#app");
 builder.Services.AddScoped<AntiforgeryTokenProvider>();
+builder.Services.AddScoped<IAntiforgeryTokenSource>(provider => provider.GetRequiredService<AntiforgeryTokenProvider>());
 builder.Services.AddScoped<AntiforgeryTokenHandler>();
 builder.Services.AddScoped(sp => new HttpClient(sp.GetRequiredService<AntiforgeryTokenHandler>())
 {

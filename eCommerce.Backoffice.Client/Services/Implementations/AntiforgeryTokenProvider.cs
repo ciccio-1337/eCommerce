@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Net.Http.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using eCommerce.Backoffice.Client.Services.Interfaces;
 using eCommerce.Backoffice.Shared.Model.Security;
 using Microsoft.AspNetCore.Components;
 
@@ -14,7 +15,7 @@ namespace eCommerce.Backoffice.Client.Services.Implementations
     /// to the authenticated identity; callers must invalidate it after a
     /// login/logout so the next write request gets a token for the new identity.
     /// </summary>
-    public sealed class AntiforgeryTokenProvider(NavigationManager navigationManager)
+    public sealed class AntiforgeryTokenProvider(NavigationManager navigationManager) : IAntiforgeryTokenSource
     {
         private readonly HttpClient _httpClient = new() { BaseAddress = new Uri(navigationManager.BaseUri) };
         private readonly SemaphoreSlim _lock = new(1, 1);

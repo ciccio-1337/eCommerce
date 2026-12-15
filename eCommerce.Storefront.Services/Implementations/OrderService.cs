@@ -243,6 +243,13 @@ namespace eCommerce.Storefront.Services.Implementations
 
             if (string.IsNullOrWhiteSpace(smtpPassword))
             {
+                // The relay cannot accept the message without these credentials. The
+                // order is already paid, so without this warning the only symptom is a
+                // confirmation email that silently never arrives.
+                _logger.LogWarning(
+                    "No SMTP password is configured; the confirmation email for order {OrderId} was not sent.",
+                    order.Id);
+
                 return;
             }
 

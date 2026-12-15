@@ -54,7 +54,8 @@ namespace eCommerce.Storefront.Services.Implementations
             var customer = await _customerRepository.FindByAsync(basketRequest.CustomerEmail) ??
                 throw new CustomerNotFoundException(basketRequest.CustomerEmail);
 
-            customer.Email = basketRequest.CustomerEmail;
+            // The repository populated Email from the Identity user, which is the
+            // canonical value; do not overwrite it with the raw request value.
 
             // A customer may only have one basket. If one already exists (e.g. the basket
             // cookie was cleared or expired but the DB row survived, or a concurrent tab

@@ -145,6 +145,92 @@ namespace eCommerce.Storefront.Tests.Controllers
         }
 
         [TestMethod]
+        public async Task Register_WhenEmailAlreadyExists_NotifiesTheOwnerAtMostOncePerCooldown()
+        {
+            await AddUserAsync(emailConfirmed: true);
+
+            var emailService = new Mock<IEmailService>();
+            var authentication = new Mock<ILocalAuthenticationService>();
+            authentication
+                .Setup(x => x.RegisterUserAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<bool>(),
+                    It.IsAny<System.Collections.Generic.IEnumerable<string>>()))
+                .ThrowsAsync(new AccountAlreadyExistsException());
+
+            var acquisitions = 0;
+            var throttle = new Mock<IAccountActionThrottle>();
+            throttle
+                .Setup(x => x.TryAcquire($"existing-account-notice:{NormalizedEmail}", It.IsAny<TimeSpan>()))
+                .Returns(() => ++acquisitions == 1);
+
+            var controller = CreateController(
+                authentication,
+                emailService: emailService,
+                normalizer: EmailNormalizer(),
+                throttle: throttle);
+
+            await controller.Register("StrongPassword123!", "user@test.com", "First", "Last", null);
+            await controller.Register("StrongPassword123!", "user@test.com", "First", "Last", null);
+
+            // The second attempt is inside the cooldown and must stay silent. Without
+            // the cooldown a distributed attacker can mail-bomb a chosen address.
+            emailService.Verify(
+                x => x.SendMailAsync(
+                    It.IsAny<string>(),
+                    "user@test.com",
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<bool>()),
+                Times.Once);
+            throttle.Verify(
+                x => x.TryAcquire($"existing-account-notice:{NormalizedEmail}", TimeSpan.FromMinutes(10)),
+                Times.Exactly(2));
+        }
+
+        [TestMethod]
+        public async Task Register_WhenTheNoticeCooldownIsActive_SendsNothing()
+        {
+            await AddUserAsync(emailConfirmed: true);
+
+            var emailService = new Mock<IEmailService>();
+            var authentication = new Mock<ILocalAuthenticationService>();
+            authentication
+                .Setup(x => x.RegisterUserAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<bool>(),
+                    It.IsAny<System.Collections.Generic.IEnumerable<string>>()))
+                .ThrowsAsync(new AccountAlreadyExistsException());
+
+            var throttle = new Mock<IAccountActionThrottle>();
+            throttle
+                .Setup(x => x.TryAcquire(It.IsAny<string>(), It.IsAny<TimeSpan>()))
+                .Returns(false);
+
+            var controller = CreateController(
+                authentication,
+                emailService: emailService,
+                normalizer: EmailNormalizer(),
+                throttle: throttle);
+
+            var result = await controller.Register("StrongPassword123!", "user@test.com", "First", "Last", null);
+
+            // The caller still sees the neutral pending page: the throttle must not
+            // turn the endpoint into an account-enumeration oracle.
+            Assert.AreEqual("RegistrationPending", (result as ViewResult)?.ViewName);
+            emailService.Verify(
+                x => x.SendMailAsync(
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<bool>()),
+                Times.Never);
+        }
+
+        [TestMethod]
         public async Task ConfirmEmailPost_DiscardsTheRegistrationPasswordAndShowsSetPassword()
         {
             await AddUserAsync(emailConfirmed: false);

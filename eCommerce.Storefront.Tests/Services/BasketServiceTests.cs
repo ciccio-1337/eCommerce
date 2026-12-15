@@ -218,6 +218,35 @@ namespace eCommerce.Storefront.Tests.Services
             Assert.IsNotNull(response.DeliveryOptions);
         }
 
+        [TestMethod]
+        public async Task CreateBasketAsync_DoesNotOverwriteTheCanonicalCustomerEmail()
+        {
+            // The repository resolves the customer by the Identity user and supplies
+            // the canonical address; the raw request value must not replace it.
+            var customer = CreateCustomer("customer@test.com");
+            var product = CreateProduct(1);
+
+            _customerRepositoryMock
+                .Setup(x => x.FindByAsync("CUSTOMER@test.com"))
+                .ReturnsAsync(customer);
+            _deliveryOptionRepositoryMock
+                .Setup(x => x.FindAll())
+                .Returns(new List<DeliveryOption> { new() }.AsAsyncQueryable());
+            _productRepositoryMock
+                .Setup(x => x.FindBy(It.IsAny<Expression<Func<Product, bool>>>()))
+                .Returns(new List<Product> { product }.AsAsyncQueryable());
+            _mapperMock
+                .Setup(x => x.Map<Basket, BasketView>(It.IsAny<Basket>()))
+                .Returns(new BasketView());
+
+            var request = new CreateBasketRequest { CustomerEmail = "CUSTOMER@test.com" };
+            request.ProductsToAdd.Add(product.Id);
+
+            await _basketService.CreateBasketAsync(request);
+
+            Assert.AreEqual("customer@test.com", customer.Email);
+        }
+
         private static Customer CreateCustomer(string email = "customer@test.com") => new()
         {
             UserId = "user-1",

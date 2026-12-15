@@ -48,6 +48,14 @@ namespace eCommerce.Storefront.Controllers.Controllers
         // mail-bombing primitive when the same address is targeted repeatedly.
         private static readonly TimeSpan ResendCooldown = TimeSpan.FromMinutes(1);
 
+        // Same reasoning for the notice sent when somebody tries to register an
+        // address that already has an account. The IP rate limit does not help a
+        // distributed attacker, so the target address is throttled as well. The key
+        // is namespaced so a notice triggered by an attacker cannot consume the
+        // cooldown the address owner needs for their own resend confirmation.
+        private static readonly TimeSpan ExistingAccountNoticeCooldown = TimeSpan.FromMinutes(10);
+        private const string ExistingAccountNoticeKeyPrefix = "existing-account-notice:";
+
         public IActionResult Register()
         {
             var accountView = InitializeAccountViewWithIssue(false, string.Empty);
@@ -413,6 +421,15 @@ namespace eCommerce.Storefront.Controllers.Controllers
                     .FirstOrDefaultAsync(u => u.NormalizedEmail == normalizedEmail);
 
                 if (user == null || string.IsNullOrWhiteSpace(user.Email))
+                {
+                    return;
+                }
+
+                // One notice per address per cooldown: without this a targeted
+                // address can be mail-bombed by rotating source IPs.
+                if (!_accountActionThrottle.TryAcquire(
+                        ExistingAccountNoticeKeyPrefix + normalizedEmail,
+                        ExistingAccountNoticeCooldown))
                 {
                     return;
                 }
