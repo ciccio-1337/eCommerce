@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 using eCommerce.Storefront.Services.Interfaces;
 
 namespace eCommerce.Storefront.Services.Implementations
@@ -11,7 +12,9 @@ namespace eCommerce.Storefront.Services.Implementations
     /// </summary>
     public sealed class AccountActionThrottle : IAccountActionThrottle
     {
-        private readonly ConcurrentDictionary<string, DateTimeOffset> _lastAttempts =
+        private const int CleanupThreshold = 10_000;
+
+        private readonly ConcurrentDictionary<string, Entry> _lastAttempts =
             new(StringComparer.OrdinalIgnoreCase);
 
         public bool TryAcquire(string accountKey, TimeSpan cooldown)
@@ -22,6 +25,7 @@ namespace eCommerce.Storefront.Services.Implementations
             }
 
             var now = DateTimeOffset.UtcNow;
+            var expiresAt = now + cooldown;
             var acquired = false;
 
             _lastAttempts.AddOrUpdate(
@@ -30,34 +34,39 @@ namespace eCommerce.Storefront.Services.Implementations
                 {
                     acquired = true;
 
-                    return now;
+                    return new Entry(expiresAt);
                 },
-                (_, lastAttempt) =>
+                (_, existing) =>
                 {
-                    if (now - lastAttempt < cooldown)
+                    if (existing.ExpiresAt > now)
                     {
-                        return lastAttempt;
+                        return existing;
                     }
 
                     acquired = true;
 
-                    return now;
+                    return new Entry(expiresAt);
                 });
 
             // Bound the dictionary so an attacker cannot grow it without limit by
-            // cycling addresses. Expired entries are cheap to remove.
-            if (_lastAttempts.Count > 10_000)
+            // cycling addresses. Each entry carries its own expiry so a short
+            // cooldown caller cannot purge an entry that is still inside a longer
+            // cooldown. Remove only if the value is unchanged to avoid dropping an
+            // entry another thread refreshed between enumeration and removal.
+            if (_lastAttempts.Count > CleanupThreshold)
             {
                 foreach (var entry in _lastAttempts)
                 {
-                    if (now - entry.Value >= cooldown)
+                    if (entry.Value.ExpiresAt <= now)
                     {
-                        _lastAttempts.TryRemove(entry.Key, out _);
+                        ((ICollection<KeyValuePair<string, Entry>>)_lastAttempts).Remove(entry);
                     }
                 }
             }
 
             return acquired;
         }
+
+        private readonly record struct Entry(DateTimeOffset ExpiresAt);
     }
 }

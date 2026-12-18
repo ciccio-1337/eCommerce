@@ -3,6 +3,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using eCommerce.Backoffice.Client.Services.Interfaces;
+using eCommerce.Backoffice.Shared.Model.Security;
 
 namespace eCommerce.Backoffice.Client.Services.Implementations
 {
@@ -44,10 +45,10 @@ namespace eCommerce.Backoffice.Client.Services.Implementations
 
             var response = await base.SendAsync(request, cancellationToken);
 
-            // Only a rejected token is stale. MVC answers a failed antiforgery check
-            // with a bodiless 400; the controllers' business 400s (last administrator,
-            // wrong step-up password, database conflict) carry a body and their token
-            // is still valid, so it must not be thrown away.
+            // A rejected token is signalled explicitly by the server. Do not infer
+            // it from the body/Content-Length: [ApiController] renders both
+            // antiforgery failures and business rejections as a 400 ProblemDetails
+            // body, and chunked/HTTP2 responses have no Content-Length header.
             if (IsAntiforgeryFailure(response))
             {
                 _tokenSource.Invalidate();
@@ -59,7 +60,7 @@ namespace eCommerce.Backoffice.Client.Services.Implementations
         private static bool IsAntiforgeryFailure(HttpResponseMessage response)
         {
             return response.StatusCode == HttpStatusCode.BadRequest
-                && response.Content.Headers.ContentLength.GetValueOrDefault() == 0;
+                && response.Headers.TryGetValues(AntiforgeryProtocol.FailureHeaderName, out _);
         }
     }
 }

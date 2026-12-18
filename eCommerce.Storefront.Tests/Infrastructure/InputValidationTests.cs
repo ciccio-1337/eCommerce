@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using eCommerce.Storefront.Controllers.Models;
 using eCommerce.Storefront.Model;
 using eCommerce.Storefront.Services.Implementations;
@@ -74,6 +75,28 @@ namespace eCommerce.Storefront.Tests.Infrastructure
 
             Assert.IsTrue(throttle.TryAcquire("user@example.com", TimeSpan.Zero));
             Assert.IsTrue(throttle.TryAcquire("user@example.com", TimeSpan.Zero));
+        }
+
+        [TestMethod]
+        public void AccountActionThrottle_CleanupKeepsEntriesWithLongerCooldown()
+        {
+            IAccountActionThrottle throttle = new AccountActionThrottle();
+            const string longKey = "existing-account-notice:user@example.com";
+
+            Assert.IsTrue(throttle.TryAcquire(longKey, TimeSpan.FromMinutes(10)));
+            Thread.Sleep(25);
+
+            // Fill past the cleanup threshold with equal-cooldown entries. The
+            // cleanup triggered on the last fill keeps the still-active entry.
+            for (var i = 0; i < 10_000; i++)
+            {
+                Assert.IsTrue(throttle.TryAcquire($"fill-{i}@example.com", TimeSpan.FromMinutes(10)));
+            }
+
+            // A short-cooldown caller triggers cleanup. It must not use its own
+            // cooldown to expire the still-active ten-minute entry.
+            Assert.IsTrue(throttle.TryAcquire("short-trigger@example.com", TimeSpan.FromMilliseconds(1)));
+            Assert.IsFalse(throttle.TryAcquire(longKey, TimeSpan.FromMinutes(10)));
         }
 
         [TestMethod]

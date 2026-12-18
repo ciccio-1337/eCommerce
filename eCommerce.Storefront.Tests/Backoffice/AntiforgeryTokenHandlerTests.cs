@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -7,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using eCommerce.Backoffice.Client.Services.Implementations;
 using eCommerce.Backoffice.Client.Services.Interfaces;
+using eCommerce.Backoffice.Shared.Model.Security;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace eCommerce.Storefront.Tests.Backoffice
@@ -15,11 +17,24 @@ namespace eCommerce.Storefront.Tests.Backoffice
     public class AntiforgeryTokenHandlerTests
     {
         [TestMethod]
-        public async Task SendAsync_WithBodilessBadRequest_InvalidatesTheToken()
+        public async Task SendAsync_WithAntiforgeryFailureSignal_InvalidatesTheToken()
         {
-            // MVC answers a failed antiforgery check with a bodiless 400.
+            // [ApiController] renders an antiforgery rejection as a 400 ProblemDetails
+            // body and the server marks it with the failure header.
             var tokenSource = new StubTokenSource();
-            var stub = new StubHandler(() => new HttpResponseMessage(HttpStatusCode.BadRequest));
+            var stub = new StubHandler(() =>
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new StringContent(
+                        "{\"title\":\"Bad Request\",\"status\":400}",
+                        Encoding.UTF8,
+                        "application/problem+json")
+                };
+                response.Headers.Add(AntiforgeryProtocol.FailureHeaderName, "true");
+
+                return response;
+            });
 
             using var handler = new AntiforgeryTokenHandler(tokenSource, stub);
             using var client = new HttpClient(handler);
@@ -33,7 +48,8 @@ namespace eCommerce.Storefront.Tests.Backoffice
         public async Task SendAsync_WithBusinessBadRequest_KeepsTheToken()
         {
             // Deleting the last administrator, a wrong step-up password, or a database
-            // conflict all return a body; the token is still valid and must be kept.
+            // conflict all return a 400 without the antiforgery failure signal; the
+            // token is still valid and must be kept.
             var tokenSource = new StubTokenSource();
             var stub = new StubHandler(() => new HttpResponseMessage(HttpStatusCode.BadRequest)
             {
@@ -47,6 +63,34 @@ namespace eCommerce.Storefront.Tests.Backoffice
             using var client = new HttpClient(handler);
 
             await client.DeleteAsync("https://backoffice.test/api/accounts/user-2");
+
+            Assert.AreEqual(0, tokenSource.InvalidateCount);
+        }
+
+        [TestMethod]
+        public async Task SendAsync_WithChunkedBusinessBadRequest_KeepsTheToken()
+        {
+            // Real controller 400 responses are chunked/HTTP2 and therefore have no
+            // Content-Length header; missing length must not be mistaken for an
+            // antiforgery rejection.
+            var tokenSource = new StubTokenSource();
+            var stub = new StubHandler(() =>
+            {
+                var response = new HttpResponseMessage(HttpStatusCode.BadRequest)
+                {
+                    Content = new UnknownLengthContent(
+                        "{\"error\":\"The last administrator account cannot be deleted.\"}")
+                };
+
+                Assert.IsNull(response.Content.Headers.ContentLength);
+
+                return response;
+            });
+
+            using var handler = new AntiforgeryTokenHandler(tokenSource, stub);
+            using var client = new HttpClient(handler);
+
+            await client.PostAsync("https://backoffice.test/api/accounts", new StringContent("{}"));
 
             Assert.AreEqual(0, tokenSource.InvalidateCount);
         }
@@ -145,6 +189,22 @@ namespace eCommerce.Storefront.Tests.Backoffice
                 LastRequest = request;
 
                 return Task.FromResult(respond());
+            }
+        }
+
+        private sealed class UnknownLengthContent(string body) : HttpContent
+        {
+            protected override async Task SerializeToStreamAsync(Stream stream, TransportContext context)
+            {
+                var bytes = Encoding.UTF8.GetBytes(body);
+                await stream.WriteAsync(bytes);
+            }
+
+            protected override bool TryComputeLength(out long length)
+            {
+                length = 0;
+
+                return false;
             }
         }
     }

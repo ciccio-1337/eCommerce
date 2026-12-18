@@ -202,7 +202,7 @@ builder.Services.AddHostedService<AdminBootstrapper>();
 builder.Services.AddControllersWithViews(options =>
 {
     options.ModelBinderProviders.RemoveType<DateTimeModelBinderProvider>();
-    options.Filters.Add(new AutoValidateAntiforgeryTokenAttribute());
+    options.Filters.Add<AntiforgeryValidationFilter>();
 }).AddNewtonsoftJson();
 
 var app = builder.Build();
