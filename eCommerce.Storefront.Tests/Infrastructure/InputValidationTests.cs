@@ -100,6 +100,49 @@ namespace eCommerce.Storefront.Tests.Infrastructure
         }
 
         [TestMethod]
+        public void AccountActionThrottle_ConcurrentAttemptsAllowOnlyOneWinner()
+        {
+            const int workerCount = 16;
+            const int rounds = 20;
+            var throttle = new AccountActionThrottle();
+
+            for (var round = 0; round < rounds; round++)
+            {
+                var key = $"concurrent-{round}@example.com";
+                using var gate = new ManualResetEventSlim(false);
+                using var ready = new CountdownEvent(workerCount);
+                var winners = 0;
+                var threads = new Thread[workerCount];
+
+                for (var i = 0; i < workerCount; i++)
+                {
+                    threads[i] = new Thread(() =>
+                    {
+                        ready.Signal();
+                        gate.Wait();
+
+                        if (throttle.TryAcquire(key, TimeSpan.FromMinutes(1)))
+                        {
+                            Interlocked.Increment(ref winners);
+                        }
+                    });
+
+                    threads[i].Start();
+                }
+
+                ready.Wait();
+                gate.Set();
+
+                foreach (var thread in threads)
+                {
+                    thread.Join();
+                }
+
+                Assert.AreEqual(1, winners, $"Round {round} should have exactly one winner.");
+            }
+        }
+
+        [TestMethod]
         public void AccountActionThrottle_RejectsBlankKey()
         {
             IAccountActionThrottle throttle = new AccountActionThrottle();

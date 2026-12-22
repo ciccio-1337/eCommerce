@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.Extensions.Logging;
 
 namespace eCommerce.Storefront.UI.Web.MVC.Infrastructure
@@ -19,8 +20,15 @@ namespace eCommerce.Storefront.UI.Web.MVC.Infrastructure
     /// </summary>
     public sealed class AntiforgeryValidationFilter(
         IAntiforgery antiforgery,
-        ILogger<AntiforgeryValidationFilter> logger) : IAsyncAuthorizationFilter
+        ILogger<AntiforgeryValidationFilter> logger) : IAsyncAuthorizationFilter, IOrderedFilter, IAntiforgeryPolicy
     {
+        // Match the framework's AutoValidateAntiforgeryTokenAttribute /
+        // ValidateAntiForgeryTokenAttribute order so authentication and login
+        // authorization filters can challenge/redirect before token validation.
+        public const int ExecutionOrder = 1000;
+
+        public int Order => ExecutionOrder;
+
         public async Task OnAuthorizationAsync(AuthorizationFilterContext context)
         {
             if (!ShouldValidate(context))

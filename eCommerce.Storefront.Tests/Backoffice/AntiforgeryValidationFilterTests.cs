@@ -8,6 +8,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Abstractions;
 using Microsoft.AspNetCore.Mvc.Filters;
+using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.Logging;
@@ -19,6 +20,16 @@ namespace eCommerce.Storefront.Tests.Backoffice
     [TestClass]
     public class AntiforgeryValidationFilterTests
     {
+        [TestMethod]
+        public void Filter_PreservesFrameworkOrderAndPolicyContract()
+        {
+            var filter = CreateFilter(Mock.Of<IAntiforgery>());
+
+            Assert.IsInstanceOfType(filter, typeof(IOrderedFilter));
+            Assert.IsInstanceOfType(filter, typeof(IAntiforgeryPolicy));
+            Assert.AreEqual(1000, ((IOrderedFilter)filter).Order);
+        }
+
         [TestMethod]
         public async Task OnAuthorizationAsync_WhenTokenIsRejected_SetsFailureHeaderAndResult()
         {

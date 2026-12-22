@@ -26,27 +26,30 @@ namespace eCommerce.Storefront.Services.Implementations
 
             var now = DateTimeOffset.UtcNow;
             var expiresAt = now + cooldown;
+            var newEntry = new Entry(expiresAt);
             var acquired = false;
 
-            _lastAttempts.AddOrUpdate(
-                accountKey,
-                _ =>
-                {
-                    acquired = true;
-
-                    return new Entry(expiresAt);
-                },
-                (_, existing) =>
+            while (true)
+            {
+                if (_lastAttempts.TryGetValue(accountKey, out var existing))
                 {
                     if (existing.ExpiresAt > now)
                     {
-                        return existing;
+                        break;
                     }
 
+                    if (_lastAttempts.TryUpdate(accountKey, newEntry, existing))
+                    {
+                        acquired = true;
+                        break;
+                    }
+                }
+                else if (_lastAttempts.TryAdd(accountKey, newEntry))
+                {
                     acquired = true;
-
-                    return new Entry(expiresAt);
-                });
+                    break;
+                }
+            }
 
             // Bound the dictionary so an attacker cannot grow it without limit by
             // cycling addresses. Each entry carries its own expiry so a short
